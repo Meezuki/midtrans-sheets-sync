@@ -1,0 +1,17 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node & Clasp local config
+node_modules/
+.clasp.json
+.clasprc.json
+
+# Local exported CSVs or secrets (never commit real financial data)
+*.csv
+!tests/sample_*.csv
+*.7z
+*.xlsx
+.env

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<body>
+  <table class="outer-layout">
+    <tr>
+      <td>
+        <table class="card-wrapper">
+          <tr>
+            <td>
+              <p>Hi merchant,</p>
+              <p>Transaction Summary per payment type</p>
+              <table class="summary-table">
+                <tr><th>Payment Type</th><th>Total</th><th>Amount</th></tr>
+                <tr><td>QRIS</td><td>17</td><td>Rp95.000,00</td></tr>
+                <tr><td>GOPAY</td><td>2</td><td>Rp10.000,00</td></tr>
+              </table>
+
+              <p>Total Transaction Summary</p>
+              <table class="status-table">
+                <tr><th>Status</th><th>Total</th><th>Amount</th></tr>
+                <tr><td>Settled</td><td>19</td><td>Rp105.000,00</td></tr>
+                <tr><td>Deny By Bank</td><td></td><td></td></tr>
+                <tr><td>Deny By FDS</td><td></td><td></td></tr>
+                <tr><td>Cancelled</td><td></td><td></td></tr>
+              </table>
+
+              <p>Please find attached transaction report for 24-12-2026</p>
+              <a href="https://example-reports.oss-ap-southeast-5.aliyuncs.com/reports/DEMO_24-12-2026.csv?x-oss-expires=172800&amp;x-oss-signature=expired_sig">
+                Download Report
+              </a>
+              <p>The link will expire in 48 hours.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

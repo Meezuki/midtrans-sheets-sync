@@ -1,0 +1,4 @@
+SETUP.md
+tests/**
+.git/**
+node_modules/**
