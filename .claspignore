@@ -1,4 +1,7 @@
+README.md
 SETUP.md
+LICENSE
+docs/**
 tests/**
 .git/**
 node_modules/**

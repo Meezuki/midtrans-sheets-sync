@@ -6,6 +6,11 @@
 [![Tests: 13 Passing](https://img.shields.io/badge/Local%20Tests-13%20passing-brightgreen)](tests/run_tests.js)
 [![Timezone: Asia/Jakarta](https://img.shields.io/badge/Timezone-Asia%2FJakarta-blue)](appsscript.json)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-0-success)](Code.gs)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+![Midtrans Sheets Sync Dashboard Preview](docs/preview.png)
+
+*Live `Summary_PnL` dashboard populated with sample dummy data — monthly P&L, bank payout reconciliation, and daily channel breakdown (QRIS, GO-PAY, Other).*
 
 ---
 
@@ -20,6 +25,7 @@
 - [Configuration & Customization](#configuration--customization)
 - [Local Testing](#local-testing)
 - [Privacy & Minimal Permissions](#privacy--minimal-permissions)
+- [License](#license)
 
 ---
 
@@ -111,6 +117,13 @@ In Gmail, click the **Search options** slider icon in the search bar and create 
 *(The `Midtrans-Processed` label is created automatically by the script.)*
 
 ### 2. Install into Google Sheets
+
+#### Option A — One-Click Template Copy *(Fastest)*
+1. Open the **[Demo & Template Spreadsheet](https://docs.google.com/spreadsheets/d/1oWEOKON4-oQDe5N1kTyeEfu_3w6XFtsf4pt-MjYPfTA/edit)** (or click **[Make a Copy](https://docs.google.com/spreadsheets/d/1oWEOKON4-oQDe5N1kTyeEfu_3w6XFtsf4pt-MjYPfTA/copy)** directly) while signed into the **same Google account** that receives your Midtrans emails.
+2. Delete the sample dummy rows (row 2 onward) in `Raw_Transactions`, `Raw_Payouts`, `Manual_Expenses`, and `Sync_Log`, and reset `Summary_PnL!D23:D24` (`Received in Bank`) to `0`.
+3. Reload the copied sheet — the **`Midtrans Sync`** menu is already bundled with `Code.gs` and `appsscript.json`.
+
+#### Option B — Manual Copy-Paste or `clasp`
 1. Create a new Google Sheet inside the **same Google account** that receives your Midtrans emails.
    - *Multi-account Chrome tip:* If `Extensions > Apps Script` shows *"Sorry, unable to open the file at this time"*, open the sheet in an Incognito window or a dedicated Chrome Profile logged into only that Google account.
 2. Open **Extensions > Apps Script**.
@@ -186,11 +199,21 @@ This script runs **100% inside your own Google account** — no data is sent to 
 midtrans-sheets-sync/
 ├── Code.gs               # Complete Google Apps Script implementation (V8)
 ├── appsscript.json       # Minimal-scope Apps Script manifest (Asia/Jakarta)
+├── README.md             # Project overview & quickstart
 ├── SETUP.md              # Step-by-step setup guide (Bahasa Indonesia)
+├── LICENSE               # MIT License
 ├── .claspignore          # Excludes docs & local tests when deploying via clasp
+├── docs/
+│   └── preview.png       # Sanitized Summary_PnL dashboard screenshot
 └── tests/
     ├── run_tests.js      # Zero-dependency local Node.js test suite (13 tests)
     ├── sample_daily_report.csv
     ├── sample_daily_email.html
     └── sample_payout_email.html
 ```
+
+---
+
+## License
+
+Distributed under the [MIT License](LICENSE). See `LICENSE` for more information.
