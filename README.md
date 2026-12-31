@@ -3,7 +3,7 @@
 > **Zero-server, zero-API-key automation that syncs Midtrans daily revenue and payout fees from Gmail straight into a live Google Sheets P&L and Bank Reconciliation dashboard.**
 
 [![Runtime: Apps Script V8](https://img.shields.io/badge/Google%20Apps%20Script-V8-4285F4?logo=google&logoColor=white)](https://developers.google.com/apps-script)
-[![Tests: 13 Passing](https://img.shields.io/badge/Local%20Tests-13%20passing-brightgreen)](tests/run_tests.js)
+[![Tests: 14 Passing](https://img.shields.io/badge/Local%20Tests-14%20passing-brightgreen)](tests/run_tests.js)
 [![Timezone: Asia/Jakarta](https://img.shields.io/badge/Timezone-Asia%2FJakarta-blue)](appsscript.json)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-0-success)](Code.gs)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -97,7 +97,7 @@ Running **`Midtrans Sync > Setup / Repair Sheets`** creates and formats 5 tabs w
 | `Raw_Transactions` | Auto-sync (`Midtrans-Daily`) | Per-order revenue (or daily HTML fallback summary), normalized `Asia/Jakarta` dates, and internal tracking metadata (`_composite_key`, `_source_type`, `_last_updated_at`). |
 | `Raw_Payouts` | Auto-sync (`Midtrans-Payout`) or manual paste | Per-payout Gross, `Total MDR`, `Total Transaction Fee`, `Bank Transfer Fee`, `Refund`, and `Payable (Nett)`. Includes `Deduplicate Raw_Payouts` helper. |
 | `Manual_Expenses` | Manual entry | Track non-Midtrans costs (`COGS`, `Hosting/Domain`, `Ads`, `Tools`, `Operasional`, `Gaji`, `Lainnya`) with pre-built dropdowns. |
-| `Summary_PnL` | Live Sheets formulas | **1.** Monthly P&L (Gross settled revenue, Midtrans fees, Disbursements, Manual expenses, Net Profit & Margin) + All-Time total.<br>**2.** Separate **Bank Reconciliation** (`Expected Payable Nett` vs `Withdrawals` vs editable `Received in Bank`).<br>**3.** Daily Breakdown (Total, QRIS, GO-PAY, Other, Fees, Expenses, Daily Net). |
+| `Summary_PnL` | Live Sheets formulas (open-ended ranges) | **Top Strip:** Data Freshness & Integrity Check (`Latest Txn Date`, `Latest Payout Date`, `Last Sync Run`, `Payouts Internal Check`, `Non-Processed Payouts`, `All-Time Gross Gap`).<br>**1.** Monthly P&L (Cash / Payout Basis from `Raw_Payouts` with `Status = "Processed"` — safe for profit split) + **Profit Split Helper** (reserve % & headcount split).<br>**2.** Separate **Bank Reconciliation** (`Expected Payable Nett` vs `Withdrawals` vs editable `Received in Bank` + live `Status`).<br>**3.** Daily Payouts / Cash Breakdown (`Raw_Payouts` by `Payout Date`).<br>**4.** Daily Sales Breakdown (`Raw_Transactions` by `_txn_date` — reference only, with QRIS/GO-PAY split, `_row_count` Order Count, and `Source Type`). |
 | `Sync_Log` | Auto-sync audit trail | Logs timestamp, mode, messages processed, rows added/updated/skipped, fallback count, and warnings. |
 
 ---
@@ -120,7 +120,7 @@ In Gmail, click the **Search options** slider icon in the search bar and create 
 
 #### Option A — One-Click Template Copy *(Fastest)*
 1. Open the **[Demo & Template Spreadsheet](https://docs.google.com/spreadsheets/d/1oWEOKON4-oQDe5N1kTyeEfu_3w6XFtsf4pt-MjYPfTA/edit)** (or click **[Make a Copy](https://docs.google.com/spreadsheets/d/1oWEOKON4-oQDe5N1kTyeEfu_3w6XFtsf4pt-MjYPfTA/copy)** directly) while signed into the **same Google account** that receives your Midtrans emails.
-2. Delete the sample dummy rows (row 2 onward) in `Raw_Transactions`, `Raw_Payouts`, `Manual_Expenses`, and `Sync_Log`, and reset `Summary_PnL!D23:D24` (`Received in Bank`) to `0`.
+2. Delete the sample dummy rows (row 2 onward) in `Raw_Transactions`, `Raw_Payouts`, `Manual_Expenses`, and `Sync_Log`, and reset `Received in Bank` (yellow input cells in Section 2) to `0`.
 3. Reload the copied sheet — the **`Midtrans Sync`** menu is already bundled with `Code.gs` and `appsscript.json`.
 
 #### Option B — Manual Copy-Paste or `clasp`
@@ -206,7 +206,7 @@ midtrans-sheets-sync/
 ├── docs/
 │   └── preview.png       # Sanitized Summary_PnL dashboard screenshot
 └── tests/
-    ├── run_tests.js      # Zero-dependency local Node.js test suite (13 tests)
+    ├── run_tests.js      # Zero-dependency local Node.js test suite (14 tests)
     ├── sample_daily_report.csv
     ├── sample_daily_email.html
     └── sample_payout_email.html

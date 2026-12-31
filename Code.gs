@@ -224,33 +224,37 @@ function setupSheet() {
 
 /**
  * Rebuilds Summary_PnL formulas dynamically from current sheet header positions
- * while preserving user control cells (Report Year, Selected Month, Received in Bank).
+ * while preserving user control/input cells (Report Year, Daily Month,
+ * Received in Bank, Reserve Retained %, Split Count).
+ * Never modifies Raw_Transactions, Raw_Payouts, Manual_Expenses, or Sync_Log data.
  */
 function refreshSummaryFormulas() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const rawTxnSheet = ensureSheetWithHeaders_(ss, CONFIG.SHEETS.RAW_TRANSACTIONS, DEFAULT_HEADERS.RAW_TRANSACTIONS);
   const rawPayoutSheet = ensureSheetWithHeaders_(ss, CONFIG.SHEETS.RAW_PAYOUTS, DEFAULT_HEADERS.RAW_PAYOUTS);
   const manualExpSheet = ensureSheetWithHeaders_(ss, CONFIG.SHEETS.MANUAL_EXPENSES, DEFAULT_HEADERS.MANUAL_EXPENSES);
+  const syncLogSheet = ensureSheetWithHeaders_(ss, CONFIG.SHEETS.SYNC_LOG, DEFAULT_HEADERS.SYNC_LOG);
 
   let summarySheet = ss.getSheetByName(CONFIG.SHEETS.SUMMARY_PNL);
-  let preservedYear = null;
-  let preservedMonth = null;
-  let preservedBankSelectedYear = '';
-  let preservedBankAllTime = '';
+  const preserved = summarySheet
+    ? readPreservedSummaryInputs_(summarySheet)
+    : {
+      year: null,
+      month: null,
+      bankSelectedYear: '',
+      bankAllTime: '',
+      reservePct: '',
+      splitCount: ''
+    };
 
-  if (summarySheet) {
-    // Preserve editable input cells if already configured
-    preservedYear = summarySheet.getRange('B2').getFormula() || summarySheet.getRange('B2').getValue();
-    preservedMonth = summarySheet.getRange('E2').getFormula() || summarySheet.getRange('E2').getValue();
-    preservedBankSelectedYear = readPreservedBankInput_(summarySheet, 'Selected Year');
-    preservedBankAllTime = readPreservedBankInput_(summarySheet, 'All-Time');
-  } else {
+  if (!summarySheet) {
     summarySheet = ss.insertSheet(CONFIG.SHEETS.SUMMARY_PNL);
   }
 
   const txnHeaders = getSheetHeaders_(rawTxnSheet);
   const payoutHeaders = getSheetHeaders_(rawPayoutSheet);
   const expHeaders = getSheetHeaders_(manualExpSheet);
+  const logHeaders = getSheetHeaders_(syncLogSheet);
 
   const txnCols = {
     date: resolveColLetter_(txnHeaders, COLUMN_ALIASES.transactions.txnDate) ||
@@ -258,16 +262,21 @@ function refreshSummaryFormulas() {
     amount: resolveColLetter_(txnHeaders, COLUMN_ALIASES.transactions.amount),
     status: resolveColLetter_(txnHeaders, COLUMN_ALIASES.transactions.status),
     txnType: resolveColLetter_(txnHeaders, COLUMN_ALIASES.transactions.transactionType),
-    paymentType: resolveColLetter_(txnHeaders, COLUMN_ALIASES.transactions.paymentType)
+    paymentType: resolveColLetter_(txnHeaders, COLUMN_ALIASES.transactions.paymentType),
+    rowCount: resolveColLetter_(txnHeaders, COLUMN_ALIASES.transactions.rowCount),
+    sourceType: resolveColLetter_(txnHeaders, COLUMN_ALIASES.transactions.sourceType)
   };
 
   const payoutCols = {
+    payoutId: resolveColLetter_(payoutHeaders, COLUMN_ALIASES.payouts.payoutId),
     date: resolveColLetter_(payoutHeaders, COLUMN_ALIASES.payouts.payoutDate),
+    gross: resolveColLetter_(payoutHeaders, COLUMN_ALIASES.payouts.grossAmount),
     mdr: resolveColLetter_(payoutHeaders, COLUMN_ALIASES.payouts.totalMdr),
     txnFee: resolveColLetter_(payoutHeaders, COLUMN_ALIASES.payouts.totalTransactionFee),
     transferFee: resolveColLetter_(payoutHeaders, COLUMN_ALIASES.payouts.bankTransferFee),
     refund: resolveColLetter_(payoutHeaders, COLUMN_ALIASES.payouts.refund),
-    payableNett: resolveColLetter_(payoutHeaders, COLUMN_ALIASES.payouts.payableNett)
+    payableNett: resolveColLetter_(payoutHeaders, COLUMN_ALIASES.payouts.payableNett),
+    status: resolveColLetter_(payoutHeaders, COLUMN_ALIASES.payouts.status)
   };
 
   const expCols = {
@@ -275,23 +284,32 @@ function refreshSummaryFormulas() {
     amount: resolveColLetter_(expHeaders, COLUMN_ALIASES.expenses.amount)
   };
 
+  const logTimestampCol = resolveColLetter_(logHeaders, ['Timestamp']) || 'A';
+
   const T = quoteSheetName_(CONFIG.SHEETS.RAW_TRANSACTIONS);
   const P = quoteSheetName_(CONFIG.SHEETS.RAW_PAYOUTS);
   const E = quoteSheetName_(CONFIG.SHEETS.MANUAL_EXPENSES);
+  const L = quoteSheetName_(CONFIG.SHEETS.SYNC_LOG);
 
-  // Formula builders (all strictly header-resolved and IFERROR-guarded)
-  const buildTxnSum = function (startExpr, endExpr, txnTypeLiteral, extraCriteria) {
-    if (!txnCols.amount || !txnCols.date) return '0';
-    const parts = [T + '!' + txnCols.amount + '$2:' + txnCols.amount];
+  // Open-ended range helper (never caps at :1000)
+  const openCol = function (sheetRef, colLetter) {
+    return sheetRef + '!' + colLetter + '$2:' + colLetter;
+  };
+
+  // Transaction SUMIFS builder (supports Amount or _row_count)
+  const buildTxnColSum = function (sumColLetter, startExpr, endExpr, txnTypeLiteral, extraCriteria) {
+    if (!sumColLetter) return '0';
+    if ((startExpr || endExpr) && !txnCols.date) return '0';
+    const parts = [openCol(T, sumColLetter)];
     if (startExpr && endExpr) {
-      parts.push(T + '!' + txnCols.date + '$2:' + txnCols.date, '">="&' + startExpr);
-      parts.push(T + '!' + txnCols.date + '$2:' + txnCols.date, '"<"&(' + endExpr + '+1)');
+      parts.push(openCol(T, txnCols.date), '">="&' + startExpr);
+      parts.push(openCol(T, txnCols.date), '"<"&(' + endExpr + '+1)');
     }
     if (txnCols.status) {
-      parts.push(T + '!' + txnCols.status + '$2:' + txnCols.status, '"settlement"');
+      parts.push(openCol(T, txnCols.status), '"settlement"');
     }
     if (txnCols.txnType && txnTypeLiteral) {
-      parts.push(T + '!' + txnCols.txnType + '$2:' + txnCols.txnType, '"' + txnTypeLiteral + '"');
+      parts.push(openCol(T, txnCols.txnType), '"' + txnTypeLiteral + '"');
     }
     if (extraCriteria && extraCriteria.length > 0) {
       for (let i = 0; i < extraCriteria.length; i++) {
@@ -301,24 +319,47 @@ function refreshSummaryFormulas() {
     return 'IFERROR(SUMIFS(' + parts.join(', ') + '), 0)';
   };
 
-  const buildPayoutColSum = function (colLetter, startExpr, endExpr) {
-    if (!colLetter) return '0';
-    if (!startExpr || !endExpr) {
-      return 'IFERROR(SUM(' + P + '!' + colLetter + '$2:' + colLetter + '), 0)';
-    }
-    if (!payoutCols.date) return '0';
-    return 'IFERROR(SUMIFS(' +
-      P + '!' + colLetter + '$2:' + colLetter + ', ' +
-      P + '!' + payoutCols.date + '$2:' + payoutCols.date + ', ">="&' + startExpr + ', ' +
-      P + '!' + payoutCols.date + '$2:' + payoutCols.date + ', "<"&(' + endExpr + '+1)), 0)';
+  const buildTxnSum = function (startExpr, endExpr, txnTypeLiteral, extraCriteria) {
+    return buildTxnColSum(txnCols.amount, startExpr, endExpr, txnTypeLiteral, extraCriteria);
   };
 
-  const buildMidtransFeesSum = function (startExpr, endExpr) {
+  // Payout SUMIFS builder (optionally filtered to Status = "Processed")
+  const buildPayoutColSum = function (colLetter, startExpr, endExpr, processedOnly) {
+    if (!colLetter) return '0';
+    const hasDates = Boolean(startExpr && endExpr);
+    if (hasDates && !payoutCols.date) return '0';
+
+    const useStatusFilter = Boolean(processedOnly && payoutCols.status);
+    if (!hasDates && !useStatusFilter) {
+      return 'IFERROR(SUM(' + openCol(P, colLetter) + '), 0)';
+    }
+
+    const parts = [openCol(P, colLetter)];
+    if (hasDates) {
+      parts.push(openCol(P, payoutCols.date), '">="&' + startExpr);
+      parts.push(openCol(P, payoutCols.date), '"<"&(' + endExpr + '+1)');
+    }
+    if (useStatusFilter) {
+      parts.push(openCol(P, payoutCols.status), '"Processed"');
+    }
+    return 'IFERROR(SUMIFS(' + parts.join(', ') + '), 0)';
+  };
+
+  const buildMidtransFeesSum = function (startExpr, endExpr, processedOnly) {
     const feeTerms = [
-      buildPayoutColSum(payoutCols.mdr, startExpr, endExpr),
-      buildPayoutColSum(payoutCols.txnFee, startExpr, endExpr),
-      buildPayoutColSum(payoutCols.transferFee, startExpr, endExpr),
-      buildPayoutColSum(payoutCols.refund, startExpr, endExpr)
+      buildPayoutColSum(payoutCols.mdr, startExpr, endExpr, processedOnly),
+      buildPayoutColSum(payoutCols.txnFee, startExpr, endExpr, processedOnly),
+      buildPayoutColSum(payoutCols.transferFee, startExpr, endExpr, processedOnly),
+      buildPayoutColSum(payoutCols.refund, startExpr, endExpr, processedOnly)
+    ];
+    return 'IFERROR(' + feeTerms.join(' + ') + ', 0)';
+  };
+
+  const buildOtherPayoutFeesSum = function (startExpr, endExpr, processedOnly) {
+    const feeTerms = [
+      buildPayoutColSum(payoutCols.txnFee, startExpr, endExpr, processedOnly),
+      buildPayoutColSum(payoutCols.transferFee, startExpr, endExpr, processedOnly),
+      buildPayoutColSum(payoutCols.refund, startExpr, endExpr, processedOnly)
     ];
     return 'IFERROR(' + feeTerms.join(' + ') + ', 0)';
   };
@@ -326,16 +367,30 @@ function refreshSummaryFormulas() {
   const buildManualExpSum = function (startExpr, endExpr) {
     if (!expCols.amount) return '0';
     if (!startExpr || !endExpr) {
-      return 'IFERROR(SUM(' + E + '!' + expCols.amount + '$2:' + expCols.amount + '), 0)';
+      return 'IFERROR(SUM(' + openCol(E, expCols.amount) + '), 0)';
     }
     if (!expCols.date) return '0';
     return 'IFERROR(SUMIFS(' +
-      E + '!' + expCols.amount + '$2:' + expCols.amount + ', ' +
-      E + '!' + expCols.date + '$2:' + expCols.date + ', ">="&' + startExpr + ', ' +
-      E + '!' + expCols.date + '$2:' + expCols.date + ', "<"&(' + endExpr + '+1)), 0)';
+      openCol(E, expCols.amount) + ', ' +
+      openCol(E, expCols.date) + ', ">="&' + startExpr + ', ' +
+      openCol(E, expCols.date) + ', "<"&(' + endExpr + '+1)), 0)';
   };
 
-  // Build full 2D grid in memory and write in a single batch
+  const buildDailySourceTypeFormula = function (dateCell) {
+    if (!txnCols.date || !txnCols.sourceType) return '""';
+    const dRange = openCol(T, txnCols.date);
+    const sRange = openCol(T, txnCols.sourceType);
+    const base = dRange + ', ">="&' + dateCell + ', ' + dRange + ', "<"&(' + dateCell + '+1)';
+    const cntFb = 'COUNTIFS(' + base + ', ' + sRange + ', "html_fallback")';
+    const cntNonFb = 'COUNTIFS(' + base + ', ' + sRange + ', "<>html_fallback", ' + sRange + ', "<>")';
+    const cntLink = 'COUNTIFS(' + base + ', ' + sRange + ', "csv_link")';
+    const cntAtt = 'COUNTIFS(' + base + ', ' + sRange + ', "csv_attachment")';
+    return 'IF(' + dateCell + '="", "", IFERROR(' +
+      'IF(' + cntFb + '>0, IF(' + cntNonFb + '>0, "mixed", "html_fallback"), ' +
+      'IF(' + cntLink + '>0, "csv_link", IF(' + cntAtt + '>0, "csv_attachment", ""))), ""))';
+  };
+
+  // Build full 2D grid in memory and write in a single batch (8 columns A:H)
   const rows = [];
   const padRow = function (arr) {
     const out = arr.slice(0, 8);
@@ -347,75 +402,174 @@ function refreshSummaryFormulas() {
   rows.push(padRow(['MIDTRANS P&L & BANK RECONCILIATION', '', '', '', '', '', '', '']));
   rows.push(padRow([
     'Report Year',
-    preservedYear || '=YEAR(TODAY())',
+    preserved.year || '=YEAR(TODAY())',
     '',
     'Daily Month',
-    preservedMonth || '=DATE(YEAR(TODAY()), MONTH(TODAY()), 1)',
+    preserved.month || '=DATE(YEAR(TODAY()), MONTH(TODAY()), 1)',
     '',
     'Timezone',
     CONFIG.TIMEZONE
   ]));
   rows.push(padRow(['', '', '', '', '', '', '', '']));
 
-  // Section 1: Monthly P&L (Header at Row 5, Months at Rows 6-17, Year Total Row 18, All-Time Row 19)
-  rows.push(padRow(['1. MONTHLY P&L SUMMARY (Selected Year)', '', '', '', '', '', '', '']));
+  // Data Freshness & Integrity Strip (Rows 4-7)
+  const freshnessTitleRow = rows.length + 1;
+  rows.push(padRow(['DATA FRESHNESS & INTEGRITY CHECK', '', '', '', '', '', '', '']));
+  const freshnessHeaderRow = rows.length + 1;
   rows.push(padRow([
-    'Month',
-    'Pendapatan (Gross)',
-    'Midtrans Fees & Refund',
-    'Disbursement (Midtrans)',
-    'Manual Pengeluaran',
-    'Total Pengeluaran',
-    'Net Profit',
-    'Profit Margin'
+    'Latest Txn Date',
+    'Latest Payout Date',
+    'Last Sync Run',
+    'Payouts Internal Check',
+    'Non-Processed Payouts',
+    'All-Time Gross Gap (Payouts - Txns)',
+    'Gap Status',
+    ''
   ]));
 
-  const monthlyStartRow = 6;
+  const latestTxnFormula = txnCols.date
+    ? '=IFERROR(IF(COUNTA(' + openCol(T, txnCols.date) + ')=0, "", MAX(' + openCol(T, txnCols.date) + ')), "")'
+    : '""';
+  const latestPayoutFormula = payoutCols.date
+    ? '=IFERROR(IF(COUNTA(' + openCol(P, payoutCols.date) + ')=0, "", MAX(' + openCol(P, payoutCols.date) + ')), "")'
+    : '""';
+  const lastSyncFormula = '=IFERROR(IF(COUNTA(' + openCol(L, logTimestampCol) + ')=0, "", MAX(' + openCol(L, logTimestampCol) + ')), "")';
+
+  const payoutsInternalCheckFormula = (payoutCols.payableNett && payoutCols.gross)
+    ? '=IFERROR(SUM(' + openCol(P, payoutCols.payableNett) + ') - (SUM(' + openCol(P, payoutCols.gross) + ')' +
+      (payoutCols.mdr ? ' - SUM(' + openCol(P, payoutCols.mdr) + ')' : '') +
+      (payoutCols.txnFee ? ' - SUM(' + openCol(P, payoutCols.txnFee) + ')' : '') +
+      (payoutCols.transferFee ? ' - SUM(' + openCol(P, payoutCols.transferFee) + ')' : '') +
+      (payoutCols.refund ? ' - SUM(' + openCol(P, payoutCols.refund) + ')' : '') +
+      '), 0)'
+    : '=0';
+
+  const nonProcessedPayoutsFormula = (payoutCols.payoutId && payoutCols.status)
+    ? '=IFERROR(COUNTIFS(' + openCol(P, payoutCols.payoutId) + ', "<>", ' + openCol(P, payoutCols.status) + ', "<>Processed"), 0)'
+    : '=0';
+
+  const grossGapFormula = payoutCols.gross
+    ? '=IFERROR(SUM(' + openCol(P, payoutCols.gross) + ') - ' + buildTxnSum(null, null, 'Payment') + ', 0)'
+    : '=0';
+
+  const freshnessValueRow = rows.length + 1;
+  rows.push(padRow([
+    latestTxnFormula,
+    latestPayoutFormula,
+    lastSyncFormula,
+    payoutsInternalCheckFormula,
+    nonProcessedPayoutsFormula,
+    grossGapFormula,
+    '=IF(F' + freshnessValueRow + '=0, "Synced", "Missing older daily reports or T+2 in-transit sales")',
+    ''
+  ]));
+
+  const freshnessNoteRow = rows.length + 1;
+  rows.push(padRow([
+    'Note: Midtrans daily report emails typically lag ~2 days (D+2 around 07:26 WIB), while payout emails usually arrive same-day (paused on weekends/holidays). Non-zero Gross Gap typically reflects missing historical daily reports or T+2 in-transit sales.',
+    '', '', '', '', '', '', ''
+  ]));
+
+  rows.push(padRow(['', '', '', '', '', '', '', '']));
+
+  // Section 1: Monthly P&L Summary (Payout / Cash Basis - Safe for Profit Split)
+  const monthlyTitleRow = rows.length + 1;
+  rows.push(padRow(['1. MONTHLY P&L SUMMARY (Payout / Cash Basis - Safe for Profit Split)', '', '', '', '', '', '', '']));
+  const monthlyHeaderRow = rows.length + 1;
+  rows.push(padRow([
+    'Month',
+    'Payout Gross [Raw_Payouts]',
+    'Midtrans Fees & Refund [Raw_Payouts]',
+    'Nett Payout (After Midtrans)',
+    'Manual Pengeluaran',
+    'Net Profit (Cash Basis)',
+    'Profit Margin',
+    ''
+  ]));
+
+  const monthlyStartRow = rows.length + 1;
   for (let m = 1; m <= 12; m++) {
     const r = monthlyStartRow + m - 1;
     const monthStart = '$A' + r;
     const monthEnd = 'EOMONTH($A' + r + ', 0)';
     rows.push(padRow([
       '=DATE($B$2, ' + m + ', 1)',
-      '=' + buildTxnSum(monthStart, monthEnd, 'Payment'),
-      '=' + buildMidtransFeesSum(monthStart, monthEnd),
-      '=' + buildTxnSum(monthStart, monthEnd, 'Disbursement'),
+      '=' + buildPayoutColSum(payoutCols.gross, monthStart, monthEnd, true),
+      '=' + buildMidtransFeesSum(monthStart, monthEnd, true),
+      '=IFERROR(B' + r + '-C' + r + ', 0)',
       '=' + buildManualExpSum(monthStart, monthEnd),
-      '=IFERROR(C' + r + '+D' + r + '+E' + r + ', 0)',
-      '=IFERROR(B' + r + '-F' + r + ', 0)',
-      '=IFERROR(G' + r + '/B' + r + ', 0)'
+      '=IFERROR(D' + r + '-E' + r + ', 0)',
+      '=IFERROR(F' + r + '/B' + r + ', 0)',
+      ''
     ]));
   }
 
-  const yearTotalRow = monthlyStartRow + 12; // Row 18
+  const monthlyEndRow = monthlyStartRow + 11;
+  const yearTotalRow = rows.length + 1;
   rows.push(padRow([
     'Total (Selected Year)',
-    '=IFERROR(SUM(B' + monthlyStartRow + ':B' + (yearTotalRow - 1) + '), 0)',
-    '=IFERROR(SUM(C' + monthlyStartRow + ':C' + (yearTotalRow - 1) + '), 0)',
-    '=IFERROR(SUM(D' + monthlyStartRow + ':D' + (yearTotalRow - 1) + '), 0)',
-    '=IFERROR(SUM(E' + monthlyStartRow + ':E' + (yearTotalRow - 1) + '), 0)',
-    '=IFERROR(SUM(F' + monthlyStartRow + ':F' + (yearTotalRow - 1) + '), 0)',
-    '=IFERROR(SUM(G' + monthlyStartRow + ':G' + (yearTotalRow - 1) + '), 0)',
-    '=IFERROR(G' + yearTotalRow + '/B' + yearTotalRow + ', 0)'
+    '=IFERROR(SUM(B' + monthlyStartRow + ':B' + monthlyEndRow + '), 0)',
+    '=IFERROR(SUM(C' + monthlyStartRow + ':C' + monthlyEndRow + '), 0)',
+    '=IFERROR(SUM(D' + monthlyStartRow + ':D' + monthlyEndRow + '), 0)',
+    '=IFERROR(SUM(E' + monthlyStartRow + ':E' + monthlyEndRow + '), 0)',
+    '=IFERROR(SUM(F' + monthlyStartRow + ':F' + monthlyEndRow + '), 0)',
+    '=IFERROR(F' + yearTotalRow + '/B' + yearTotalRow + ', 0)',
+    ''
   ]));
 
-  const allTimeRow = yearTotalRow + 1; // Row 19
+  const allTimeRow = rows.length + 1;
   rows.push(padRow([
     'Total (All-Time)',
-    '=' + buildTxnSum(null, null, 'Payment'),
-    '=' + buildMidtransFeesSum(null, null),
-    '=' + buildTxnSum(null, null, 'Disbursement'),
+    '=' + buildPayoutColSum(payoutCols.gross, null, null, true),
+    '=' + buildMidtransFeesSum(null, null, true),
+    '=IFERROR(B' + allTimeRow + '-C' + allTimeRow + ', 0)',
     '=' + buildManualExpSum(null, null),
-    '=IFERROR(C' + allTimeRow + '+D' + allTimeRow + '+E' + allTimeRow + ', 0)',
-    '=IFERROR(B' + allTimeRow + '-F' + allTimeRow + ', 0)',
-    '=IFERROR(G' + allTimeRow + '/B' + allTimeRow + ', 0)'
+    '=IFERROR(D' + allTimeRow + '-E' + allTimeRow + ', 0)',
+    '=IFERROR(F' + allTimeRow + '/B' + allTimeRow + ', 0)',
+    ''
   ]));
 
   rows.push(padRow(['', '', '', '', '', '', '', '']));
 
-  // Section 2: Bank Reconciliation (Title Row 21, Header Row 22, Data Rows 23-24, Note Row 25)
+  // Profit Split Helper Strip (references Daily Month in E2 for monthly profit split)
+  const splitTitleRow = rows.length + 1;
+  rows.push(padRow(['PROFIT SPLIT HELPER (Pulls Cash-Basis Net Profit for Daily Month in Cell E2)', '', '', '', '', '', '', '']));
+  const splitHeaderRow = rows.length + 1;
+  rows.push(padRow([
+    'Target Month (Cell E2)',
+    'Selected Month Net Profit',
+    'Reserve Retained (%)',
+    'Retained Reserve',
+    'Distributable Pool',
+    'Split Count (People)',
+    'Per Person Share',
+    ''
+  ]));
+
+  const splitValueRow = rows.length + 1;
+  const selectedMonthStartExpr = 'DATE(YEAR($E$2), MONTH($E$2), 1)';
+  const selectedMonthEndExpr = 'EOMONTH($E$2, 0)';
+  const directSelectedMonthNetExpr =
+    '(' + buildPayoutColSum(payoutCols.gross, selectedMonthStartExpr, selectedMonthEndExpr, true) +
+    ' - ' + buildMidtransFeesSum(selectedMonthStartExpr, selectedMonthEndExpr, true) +
+    ' - ' + buildManualExpSum(selectedMonthStartExpr, selectedMonthEndExpr) + ')';
+
+  rows.push(padRow([
+    '=' + selectedMonthStartExpr,
+    '=IFERROR(IF(YEAR($E$2)=$B$2, SUMIFS($F$' + monthlyStartRow + ':$F$' + monthlyEndRow + ', $A$' + monthlyStartRow + ':$A$' + monthlyEndRow + ', ' + selectedMonthStartExpr + '), ' + directSelectedMonthNetExpr + '), 0)',
+    preserved.reservePct === '' ? 0 : preserved.reservePct,
+    '=IFERROR(B' + splitValueRow + '*C' + splitValueRow + ', 0)',
+    '=IFERROR(B' + splitValueRow + '-D' + splitValueRow + ', 0)',
+    preserved.splitCount === '' ? 2 : preserved.splitCount,
+    '=IFERROR(E' + splitValueRow + '/F' + splitValueRow + ', 0)',
+    ''
+  ]));
+
+  rows.push(padRow(['', '', '', '', '', '', '', '']));
+
+  // Section 2: Bank Reconciliation (Cash-Flow Check, Separate from P&L)
   const bankTitleRow = rows.length + 1;
-  rows.push(padRow(['2. BANK RECONCILIATION (Separate from P&L — Withdrawals are NOT Expenses)', '', '', '', '', '', '', '']));
+  rows.push(padRow(['2. BANK RECONCILIATION (Cash-Flow Check, Separate from P&L)', '', '', '', '', '', '', '']));
   const bankHeaderRow = rows.length + 1;
   rows.push(padRow([
     'Scope',
@@ -423,7 +577,7 @@ function refreshSummaryFormulas() {
     'Recorded Withdrawals [Raw_Transactions]',
     'Received in Bank (Manual Input)',
     'Variance (Received - Expected)',
-    '',
+    'Status',
     '',
     ''
   ]));
@@ -433,11 +587,11 @@ function refreshSummaryFormulas() {
   const bankYearRow = rows.length + 1;
   rows.push(padRow([
     'Selected Year',
-    '=' + buildPayoutColSum(payoutCols.payableNett, yearStartExpr, yearEndExpr),
+    '=' + buildPayoutColSum(payoutCols.payableNett, yearStartExpr, yearEndExpr, true),
     '=' + buildTxnSum(yearStartExpr, yearEndExpr, 'Withdrawal'),
-    preservedBankSelectedYear === '' ? 0 : preservedBankSelectedYear,
+    preserved.bankSelectedYear === '' ? 0 : preserved.bankSelectedYear,
     '=IFERROR(D' + bankYearRow + '-B' + bankYearRow + ', 0)',
-    '',
+    '=IF(AND(B' + bankYearRow + '>0, OR(D' + bankYearRow + '="", D' + bankYearRow + '=0)), "Pending Manual Input", IF(E' + bankYearRow + '=0, "Matched", "Check Variance"))',
     '',
     ''
   ]));
@@ -445,47 +599,93 @@ function refreshSummaryFormulas() {
   const bankAllTimeRow = rows.length + 1;
   rows.push(padRow([
     'All-Time',
-    '=' + buildPayoutColSum(payoutCols.payableNett, null, null),
+    '=' + buildPayoutColSum(payoutCols.payableNett, null, null, true),
     '=' + buildTxnSum(null, null, 'Withdrawal'),
-    preservedBankAllTime === '' ? 0 : preservedBankAllTime,
+    preserved.bankAllTime === '' ? 0 : preserved.bankAllTime,
     '=IFERROR(D' + bankAllTimeRow + '-B' + bankAllTimeRow + ', 0)',
-    '',
+    '=IF(AND(B' + bankAllTimeRow + '>0, OR(D' + bankAllTimeRow + '="", D' + bankAllTimeRow + '=0)), "Pending Manual Input", IF(E' + bankAllTimeRow + '=0, "Matched", "Check Variance"))',
     '',
     ''
   ]));
 
   const bankNoteRow = rows.length + 1;
   rows.push(padRow([
-    'Note: Enter actual bank deposits in column D (yellow cells). Withdrawal rows are tracked for cash-flow reconciliation only and excluded from P&L expenses.',
+    'Note: Enter actual bank deposits in column D (yellow cells). Bank payouts/withdrawals to your own account are cash transfers tracked here and are NEVER counted as P&L expenses.',
     '', '', '', '', '', '', ''
   ]));
 
   rows.push(padRow(['', '', '', '', '', '', '', '']));
 
-  // Section 3: Daily Breakdown (Selected Month — Days 1..31 + Total)
-  const dailyTitleRow = rows.length + 1;
-  rows.push(padRow(['3. DAILY BREAKDOWN (Selected Month in Cell E2)', '', '', '', '', '', '', '']));
-  const dailyHeaderRow = rows.length + 1;
+  // Section 3: Daily Payouts / Cash Breakdown (Raw_Payouts by Payout Date)
+  const dailyPayoutTitleRow = rows.length + 1;
+  rows.push(padRow(['3. DAILY PAYOUTS / CASH BREAKDOWN (Raw_Payouts by Payout Date — Selected Month in Cell E2)', '', '', '', '', '', '', '']));
+  const dailyPayoutHeaderRow = rows.length + 1;
   rows.push(padRow([
     'Date',
-    'Pendapatan (Gross)',
+    'Payout Gross',
+    'Total MDR',
+    'Other Fees & Refund',
+    'Payable (Nett)',
+    'Manual Pengeluaran',
+    'Daily Cash Net',
+    ''
+  ]));
+
+  const dailyPayoutStartRow = rows.length + 1;
+  for (let d = 1; d <= 31; d++) {
+    const r = dailyPayoutStartRow + d - 1;
+    const dateCell = '$A' + r;
+    rows.push(padRow([
+      '=IF(DAY(EOMONTH($E$2, 0))>=' + d + ', DATE(YEAR($E$2), MONTH($E$2), ' + d + '), "")',
+      '=IF(' + dateCell + '="", "", ' + buildPayoutColSum(payoutCols.gross, dateCell, dateCell, true) + ')',
+      '=IF(' + dateCell + '="", "", ' + buildPayoutColSum(payoutCols.mdr, dateCell, dateCell, true) + ')',
+      '=IF(' + dateCell + '="", "", ' + buildOtherPayoutFeesSum(dateCell, dateCell, true) + ')',
+      '=IF(' + dateCell + '="", "", ' + buildPayoutColSum(payoutCols.payableNett, dateCell, dateCell, true) + ')',
+      '=IF(' + dateCell + '="", "", ' + buildManualExpSum(dateCell, dateCell) + ')',
+      '=IF(' + dateCell + '="", "", IFERROR(E' + r + '-F' + r + ', 0))',
+      ''
+    ]));
+  }
+
+  const dailyPayoutEndRow = dailyPayoutStartRow + 30;
+  const dailyPayoutTotalRow = rows.length + 1;
+  rows.push(padRow([
+    'Total (Selected Month)',
+    '=IFERROR(SUM(B' + dailyPayoutStartRow + ':B' + dailyPayoutEndRow + '), 0)',
+    '=IFERROR(SUM(C' + dailyPayoutStartRow + ':C' + dailyPayoutEndRow + '), 0)',
+    '=IFERROR(SUM(D' + dailyPayoutStartRow + ':D' + dailyPayoutEndRow + '), 0)',
+    '=IFERROR(SUM(E' + dailyPayoutStartRow + ':E' + dailyPayoutEndRow + '), 0)',
+    '=IFERROR(SUM(F' + dailyPayoutStartRow + ':F' + dailyPayoutEndRow + '), 0)',
+    '=IFERROR(SUM(G' + dailyPayoutStartRow + ':G' + dailyPayoutEndRow + '), 0)',
+    ''
+  ]));
+
+  rows.push(padRow(['', '', '', '', '', '', '', '']));
+
+  // Section 4: Daily Sales Breakdown (Raw_Transactions by _txn_date - Reference Only)
+  const dailySalesTitleRow = rows.length + 1;
+  rows.push(padRow(['4. DAILY SALES BREAKDOWN (Raw_Transactions by _txn_date - Reference Only)', '', '', '', '', '', '', '']));
+  const dailySalesHeaderRow = rows.length + 1;
+  rows.push(padRow([
+    'Date',
+    'Sales Gross',
     'QRIS',
     'GO-PAY',
     'Other Payment',
-    'Midtrans Fees (Payouts)',
-    'Manual Pengeluaran',
-    'Daily Net'
+    'Order Count',
+    'Source Type',
+    ''
   ]));
 
-  const dailyStartRow = rows.length + 1;
+  const dailySalesStartRow = rows.length + 1;
   for (let d = 1; d <= 31; d++) {
-    const r = dailyStartRow + d - 1;
+    const r = dailySalesStartRow + d - 1;
     const dateCell = '$A' + r;
     const qrisCriteria = txnCols.paymentType
-      ? [T + '!' + txnCols.paymentType + '$2:' + txnCols.paymentType, '"QRIS"']
+      ? [openCol(T, txnCols.paymentType), '"QRIS"']
       : null;
     const gopayCriteria = txnCols.paymentType
-      ? [T + '!' + txnCols.paymentType + '$2:' + txnCols.paymentType, '"GO-PAY"']
+      ? [openCol(T, txnCols.paymentType), '"GO-PAY"']
       : null;
 
     rows.push(padRow([
@@ -494,36 +694,46 @@ function refreshSummaryFormulas() {
       '=IF(' + dateCell + '="", "", ' + (qrisCriteria ? buildTxnSum(dateCell, dateCell, 'Payment', qrisCriteria) : '0') + ')',
       '=IF(' + dateCell + '="", "", ' + (gopayCriteria ? buildTxnSum(dateCell, dateCell, 'Payment', gopayCriteria) : '0') + ')',
       '=IF(' + dateCell + '="", "", IFERROR(B' + r + '-C' + r + '-D' + r + ', 0))',
-      '=IF(' + dateCell + '="", "", ' + buildMidtransFeesSum(dateCell, dateCell) + ')',
-      '=IF(' + dateCell + '="", "", ' + buildManualExpSum(dateCell, dateCell) + ')',
-      '=IF(' + dateCell + '="", "", IFERROR(B' + r + '-F' + r + '-G' + r + ', 0))'
+      '=IF(' + dateCell + '="", "", ' + (txnCols.rowCount ? buildTxnColSum(txnCols.rowCount, dateCell, dateCell, 'Payment') : '0') + ')',
+      '=' + buildDailySourceTypeFormula(dateCell),
+      ''
     ]));
   }
 
-  const dailyEndRow = dailyStartRow + 30;
-  const dailyTotalRow = dailyEndRow + 1;
+  const dailySalesEndRow = dailySalesStartRow + 30;
+  const dailySalesTotalRow = rows.length + 1;
   rows.push(padRow([
     'Total (Selected Month)',
-    '=IFERROR(SUM(B' + dailyStartRow + ':B' + dailyEndRow + '), 0)',
-    '=IFERROR(SUM(C' + dailyStartRow + ':C' + dailyEndRow + '), 0)',
-    '=IFERROR(SUM(D' + dailyStartRow + ':D' + dailyEndRow + '), 0)',
-    '=IFERROR(SUM(E' + dailyStartRow + ':E' + dailyEndRow + '), 0)',
-    '=IFERROR(SUM(F' + dailyStartRow + ':F' + dailyEndRow + '), 0)',
-    '=IFERROR(SUM(G' + dailyStartRow + ':G' + dailyEndRow + '), 0)',
-    '=IFERROR(SUM(H' + dailyStartRow + ':H' + dailyEndRow + '), 0)'
+    '=IFERROR(SUM(B' + dailySalesStartRow + ':B' + dailySalesEndRow + '), 0)',
+    '=IFERROR(SUM(C' + dailySalesStartRow + ':C' + dailySalesEndRow + '), 0)',
+    '=IFERROR(SUM(D' + dailySalesStartRow + ':D' + dailySalesEndRow + '), 0)',
+    '=IFERROR(SUM(E' + dailySalesStartRow + ':E' + dailySalesEndRow + '), 0)',
+    '=IFERROR(SUM(F' + dailySalesStartRow + ':F' + dailySalesEndRow + '), 0)',
+    '',
+    ''
   ]));
 
-  // Clear old layout cleanly and write all cells in one batch
+  const dailySalesNoteRow = rows.length + 1;
+  rows.push(padRow([
+    'Note: Reference sales view by transaction date (_txn_date). Midtrans payout MDR & fees are accounted for in Sections 1 and 3 on their settlement/payout date.',
+    '', '', '', '', '', '', ''
+  ]));
+
+  // Clear old layout cleanly (including stale formatting from previous layout versions) and batch write
   if (summarySheet.getMaxRows() < rows.length) {
     summarySheet.insertRowsAfter(summarySheet.getMaxRows(), rows.length - summarySheet.getMaxRows());
   }
   if (summarySheet.getMaxColumns() < 8) {
     summarySheet.insertColumnsAfter(summarySheet.getMaxColumns(), 8 - summarySheet.getMaxColumns());
   }
-  summarySheet.clearContents();
+  if (typeof summarySheet.clear === 'function') {
+    summarySheet.clear();
+  } else {
+    summarySheet.clearContents();
+  }
   summarySheet.getRange(1, 1, rows.length, 8).setValues(rows);
 
-  // Formatting
+  // Formatting (preserve navy headers, yellow editable cells, #,##0, 0.0%, yyyy-mm / yyyy-mm-dd)
   summarySheet.setFrozenRows(2);
   summarySheet.getRange('A1:H1').setBackground('#1F4E78').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(12);
   summarySheet.getRange('A2').setFontWeight('bold');
@@ -532,26 +742,49 @@ function refreshSummaryFormulas() {
   summarySheet.getRange('E2').setBackground('#FFF2CC').setNumberFormat('yyyy-mm').setFontWeight('bold');
 
   // Section titles & headers
-  [4, bankTitleRow, dailyTitleRow].forEach(function (rowIdx) {
+  [freshnessTitleRow, monthlyTitleRow, splitTitleRow, bankTitleRow, dailyPayoutTitleRow, dailySalesTitleRow].forEach(function (rowIdx) {
     summarySheet.getRange(rowIdx, 1, 1, 8).setBackground('#D9E1F2').setFontWeight('bold');
   });
-  [5, bankHeaderRow, dailyHeaderRow].forEach(function (rowIdx) {
+  [freshnessHeaderRow, monthlyHeaderRow, splitHeaderRow, bankHeaderRow, dailyPayoutHeaderRow, dailySalesHeaderRow].forEach(function (rowIdx) {
     summarySheet.getRange(rowIdx, 1, 1, 8).setBackground('#305496').setFontColor('#FFFFFF').setFontWeight('bold');
   });
 
-  // Number & date formats
+  // Data Freshness formatting
+  summarySheet.getRange(freshnessValueRow, 1, 1, 2).setNumberFormat('yyyy-mm-dd');
+  summarySheet.getRange(freshnessValueRow, 3, 1, 1).setNumberFormat('yyyy-mm-dd hh:mm');
+  summarySheet.getRange(freshnessValueRow, 4, 1, 3).setNumberFormat('#,##0');
+  summarySheet.getRange(freshnessNoteRow, 1, 1, 8).setFontStyle('italic').setFontColor('#595959');
+
+  // Section 1 Monthly P&L formatting
   summarySheet.getRange(monthlyStartRow, 1, 12, 1).setNumberFormat('yyyy-mm');
-  summarySheet.getRange(monthlyStartRow, 2, 14, 6).setNumberFormat('#,##0');
-  summarySheet.getRange(monthlyStartRow, 8, 14, 1).setNumberFormat('0.0%');
+  summarySheet.getRange(monthlyStartRow, 2, 14, 5).setNumberFormat('#,##0');
+  summarySheet.getRange(monthlyStartRow, 7, 14, 1).setNumberFormat('0.0%');
   summarySheet.getRange(yearTotalRow, 1, 2, 8).setFontWeight('bold').setBackground('#F2F2F2');
 
+  // Profit Split Helper formatting
+  summarySheet.getRange(splitValueRow, 1, 1, 1).setNumberFormat('yyyy-mm');
+  summarySheet.getRange(splitValueRow, 2, 1, 1).setNumberFormat('#,##0');
+  summarySheet.getRange(splitValueRow, 3, 1, 1).setBackground('#FFF2CC').setNumberFormat('0.0%').setFontWeight('bold');
+  summarySheet.getRange(splitValueRow, 4, 1, 2).setNumberFormat('#,##0');
+  summarySheet.getRange(splitValueRow, 6, 1, 1).setBackground('#FFF2CC').setNumberFormat('0').setFontWeight('bold');
+  summarySheet.getRange(splitValueRow, 7, 1, 1).setNumberFormat('#,##0').setFontWeight('bold').setBackground('#E2EFDA');
+
+  // Section 2 Bank Reconciliation formatting
   summarySheet.getRange(bankYearRow, 2, 2, 4).setNumberFormat('#,##0');
   summarySheet.getRange(bankYearRow, 4, 2, 1).setBackground('#FFF2CC').setFontWeight('bold');
+  summarySheet.getRange(bankYearRow, 6, 2, 1).setFontWeight('bold');
   summarySheet.getRange(bankNoteRow, 1, 1, 8).setFontStyle('italic').setFontColor('#595959');
 
-  summarySheet.getRange(dailyStartRow, 1, 31, 1).setNumberFormat('yyyy-mm-dd');
-  summarySheet.getRange(dailyStartRow, 2, 32, 7).setNumberFormat('#,##0');
-  summarySheet.getRange(dailyTotalRow, 1, 1, 8).setFontWeight('bold').setBackground('#F2F2F2');
+  // Section 3 Daily Payouts formatting
+  summarySheet.getRange(dailyPayoutStartRow, 1, 31, 1).setNumberFormat('yyyy-mm-dd');
+  summarySheet.getRange(dailyPayoutStartRow, 2, 32, 6).setNumberFormat('#,##0');
+  summarySheet.getRange(dailyPayoutTotalRow, 1, 1, 8).setFontWeight('bold').setBackground('#F2F2F2');
+
+  // Section 4 Daily Sales formatting
+  summarySheet.getRange(dailySalesStartRow, 1, 31, 1).setNumberFormat('yyyy-mm-dd');
+  summarySheet.getRange(dailySalesStartRow, 2, 32, 5).setNumberFormat('#,##0');
+  summarySheet.getRange(dailySalesTotalRow, 1, 1, 8).setFontWeight('bold').setBackground('#F2F2F2');
+  summarySheet.getRange(dailySalesNoteRow, 1, 1, 8).setFontStyle('italic').setFontColor('#595959');
 }
 
 /**
@@ -2139,16 +2372,40 @@ function appendSyncLog_(ss, stats) {
   ]]);
 }
 
-function readPreservedBankInput_(summarySheet, scopeLabel) {
+/**
+ * Reads user-entered manual inputs from Summary_PnL by label before a rebuild
+ * so Report Year, Daily Month, Received in Bank, Reserve %, and Split Count
+ * survive layout updates and refreshes untouched.
+ */
+function readPreservedSummaryInputs_(summarySheet) {
+  const result = {
+    year: null,
+    month: null,
+    bankSelectedYear: '',
+    bankAllTime: '',
+    reservePct: '',
+    splitCount: ''
+  };
   const lastRow = summarySheet.getLastRow();
-  if (lastRow < 2) return '';
-  const values = summarySheet.getRange(1, 1, lastRow, 4).getValues();
+  if (lastRow < 2) return result;
+
+  result.year = summarySheet.getRange('B2').getFormula() || summarySheet.getRange('B2').getValue();
+  result.month = summarySheet.getRange('E2').getFormula() || summarySheet.getRange('E2').getValue();
+
+  const colsToRead = Math.min(Math.max(summarySheet.getLastColumn(), 6), 8);
+  const values = summarySheet.getRange(1, 1, lastRow, colsToRead).getValues();
   for (let r = 0; r < values.length; r++) {
-    if (String(values[r][0] || '').trim() === scopeLabel) {
-      return values[r][3];
+    const label = String(values[r][0] || '').trim();
+    if (label === 'Selected Year' && colsToRead >= 4) {
+      result.bankSelectedYear = values[r][3];
+    } else if (label === 'All-Time' && colsToRead >= 4) {
+      result.bankAllTime = values[r][3];
+    } else if (label === 'Target Month (Cell E2)' && r + 1 < values.length && colsToRead >= 6) {
+      result.reservePct = values[r + 1][2];
+      result.splitCount = values[r + 1][5];
     }
   }
-  return '';
+  return result;
 }
 
 function styleHeaderRow_(sheet, bgColor, fontColor) {

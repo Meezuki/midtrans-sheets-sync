@@ -69,15 +69,21 @@ clasp push
 
 ## 4. Pemakaian Sehari-hari
 
-- **Pendapatan & Potongan Midtrans:** Sudah 100% otomatis setiap pagi. Cek `Sync_Log` jika ingin melihat riwayat sync atau warning.
-- **Pengeluaran Non-Midtrans (`Manual_Expenses`):** Tulis langsung di tab `Manual_Expenses` (Date format `YYYY-MM-DD`, pilih dropdown `Category` & `Payment Method`, isi `Amount (IDR)`). Otomatis langsung masuk ke `Summary_PnL`.
-- **Rekonsiliasi Bank (`Summary_PnL`):**
-  - Bagian **2. BANK RECONCILIATION** membandingkan `Expected Payable (Nett)` dari `Raw_Payouts` dengan mutasi rekening bank kamu.
+- **Pendapatan & Potongan Midtrans:** Sudah 100% otomatis setiap pagi. Cek `Sync_Log` atau strip **Data Freshness & Integrity Check** di bagian atas `Summary_PnL` untuk memantau tanggal sync terbaru dan status konsistensi payout.
+- **P&L Cash Basis & Profit Split (`Summary_PnL` Bagian 1):**
+  - Bagian 1 memakai `Raw_Payouts` (`Status = "Processed"`) sebagai satu sumber kebenaran agar tidak terjadi pencampuran tanggal transaksi vs tanggal payout (T+2).
+  - Gunakan **Profit Split Helper** tepat di bawah Bagian 1 (atur sel kuning `Reserve Retained (%)` dan `Split Count`) untuk menghitung pembagian profit bulanan sesuai bulan di sel `E2`.
+- **Pengeluaran Non-Midtrans (`Manual_Expenses`):** Tulis langsung di tab `Manual_Expenses` (Date format `YYYY-MM-DD`, pilih dropdown `Category` & `Payment Method`, isi `Amount (IDR)`). Otomatis langsung mengurangi `Net Profit (Cash Basis)` di `Summary_PnL`.
+- **Rekonsiliasi Bank (`Summary_PnL` Bagian 2):**
+  - Membandingkan `Expected Payable (Nett)` dari `Raw_Payouts` dengan mutasi rekening bank kamu, lengkap dengan kolom `Status` (`Pending Manual Input` / `Matched` / `Check Variance`).
   - Isi total dana yang benar-benar masuk rekening bank di sel kuning **`Received in Bank (Manual Input)`**.
-  - Baris `Withdrawal` tidak pernah dihitung sebagai pengeluaran di Net Profit.
+  - Baris `Withdrawal` dan transfer payout ke rekening sendiri tidak pernah dihitung sebagai pengeluaran P&L.
+- **Rincian Harian Terpisah (`Summary_PnL` Bagian 3 & 4):**
+  - **Bagian 3 (`Daily Payouts / Cash Breakdown`)** mengikuti `Payout Date` dari `Raw_Payouts` + `Manual_Expenses` (totalnya selalu 100% sama dengan Bagian 1 untuk bulan terpilih).
+  - **Bagian 4 (`Daily Sales Breakdown`)** adalah referensi penjualan per tanggal transaksi (`_txn_date`) lengkap dengan `Order Count` (berdasarkan `_row_count`) dan `Source Type` (`csv_link` vs `html_fallback`), tanpa mengurangi biaya MDR payout.
 - **Filter Tahun & Bulan di `Summary_PnL`:**
   - Ubah sel kuning **`B2`** (`Report Year`) untuk berpindah tahun laporan (mis. `2026` → `2027`).
-  - Ubah sel kuning **`E2`** (`Daily Month`, format `YYYY-MM`) untuk melihat rincian harian bulan tertentu.
+  - Ubah sel kuning **`E2`** (`Daily Month`, format `YYYY-MM`) untuk melihat rincian harian & profit split bulan tertentu.
 
 ---
 

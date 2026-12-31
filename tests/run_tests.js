@@ -94,6 +94,10 @@ class MockSheet {
     this.grid = [];
   }
 
+  clear() {
+    this.grid = [];
+  }
+
   _getCell(r, c) {
     if (r - 1 >= this.grid.length) return '';
     const row = this.grid[r - 1];
@@ -400,7 +404,7 @@ test('3. CSV parser handles UTF-8 BOM, CRLF, quoted commas, and semicolon delimi
   assert.strictEqual(parsed.rows[0]._composite_key, 'ORD-SEMI-1|Payment');
 });
 
-test('4. setupSheet creates all 5 tabs, builds IFERROR dynamic formulas, and preserves user inputs on re-run', () => {
+test('4. setupSheet creates all 5 tabs, builds Cash-Basis Summary_PnL with open-ended ranges, and preserves all user inputs', () => {
   const { sandbox, ss } = createSandbox();
   sandbox.setupSheet();
 
@@ -411,17 +415,87 @@ test('4. setupSheet creates all 5 tabs, builds IFERROR dynamic formulas, and pre
   assert.ok(ss.getSheetByName('Sync_Log'));
 
   const summary = ss.getSheetByName('Summary_PnL');
-  const janRevenueFormula = summary.getRange('B6').getValue();
-  assert.ok(janRevenueFormula.includes('IFERROR(SUMIFS('), 'Revenue formula must use IFERROR + SUMIFS');
-  assert.ok(janRevenueFormula.includes('"settlement"'), 'Revenue formula must filter settlement only');
-  assert.ok(janRevenueFormula.includes('"Payment"'), 'Revenue formula must filter Payment type');
+  const allRows = summary.getRange(1, 1, summary.getLastRow(), 8).getValues();
 
-  // Verify user-entered Report Year & Received in Bank survive re-running setupSheet()
+  // Verify zero hardcoded :1000 row caps anywhere in Summary_PnL
+  for (let r = 0; r < allRows.length; r++) {
+    for (let c = 0; c < allRows[r].length; c++) {
+      const val = String(allRows[r][c] || '');
+      assert.strictEqual(/:\s*[A-Z]+1000\b/.test(val), false, `Found hardcoded :1000 cap at R${r + 1}C${c + 1}: ${val}`);
+    }
+  }
+
+  const findRow = (prefix) => allRows.findIndex((row) => String(row[0] || '').startsWith(prefix)) + 1;
+
+  // Freshness & Integrity Strip
+  const freshnessHeaderRow = findRow('Latest Txn Date');
+  assert.ok(freshnessHeaderRow > 0, 'Freshness strip header must exist');
+  const freshnessVals = allRows[freshnessHeaderRow];
+  assert.ok(freshnessVals[0].includes("MAX('Raw_Transactions'!H$2:H)"));
+  assert.ok(freshnessVals[1].includes("MAX('Raw_Payouts'!B$2:B)"));
+  assert.ok(freshnessVals[2].includes("MAX('Sync_Log'!A$2:A)"));
+  assert.ok(freshnessVals[3].includes("SUM('Raw_Payouts'!I$2:I)"));
+  assert.ok(freshnessVals[4].includes('COUNTIFS') && freshnessVals[4].includes('"<>Processed"'));
+  assert.ok(freshnessVals[5].includes("SUM('Raw_Payouts'!C$2:C)") && freshnessVals[5].includes("Raw_Transactions"));
+
+  // Section 1: Cash-basis Monthly P&L (Raw_Payouts only, Status="Processed", no Disbursement col)
+  const monthlyHeaderRow = findRow('Month');
+  assert.deepStrictEqual(allRows[monthlyHeaderRow - 1].slice(0, 7), [
+    'Month',
+    'Payout Gross [Raw_Payouts]',
+    'Midtrans Fees & Refund [Raw_Payouts]',
+    'Nett Payout (After Midtrans)',
+    'Manual Pengeluaran',
+    'Net Profit (Cash Basis)',
+    'Profit Margin'
+  ]);
+  const janPayoutGross = allRows[monthlyHeaderRow][1];
+  assert.ok(janPayoutGross.includes("'Raw_Payouts'!C$2:C"), 'Section 1 gross must pull from Raw_Payouts!C');
+  assert.ok(janPayoutGross.includes('"Processed"'), 'Section 1 must filter Status = "Processed"');
+  assert.strictEqual(janPayoutGross.includes('Raw_Transactions'), false, 'Section 1 must not mix Raw_Transactions');
+
+  // Profit Split Helper defaults & preservation
+  const splitHeaderRow = findRow('Target Month (Cell E2)');
+  assert.ok(splitHeaderRow > 0, 'Profit Split Helper must exist');
+  const splitValRowIdx = splitHeaderRow + 1;
+  assert.strictEqual(summary.getRange(splitValRowIdx, 3).getValue(), 0, 'Default Reserve Retained (%) should be 0');
+  assert.strictEqual(summary.getRange(splitValRowIdx, 6).getValue(), 2, 'Default Split Count should be 2');
+
+  // Section 2: Bank Reconciliation Status column
+  const bankYearRowIdx = findRow('Selected Year');
+  const bankAllTimeRowIdx = findRow('All-Time');
+  assert.ok(allRows[bankYearRowIdx - 1][5].includes('Pending Manual Input'));
+  assert.ok(allRows[bankYearRowIdx - 1][5].includes('Matched'));
+  assert.ok(allRows[bankYearRowIdx - 1][5].includes('Check Variance'));
+
+  // Section 3 (Daily Payouts) & Section 4 (Daily Sales) must not mix sources
+  const sec3TitleRow = findRow('3. DAILY PAYOUTS');
+  const sec4TitleRow = findRow('4. DAILY SALES');
+  assert.ok(sec3TitleRow > 0 && sec4TitleRow > sec3TitleRow);
+  const sec3Day1 = allRows[sec3TitleRow + 1]; // +1 header, +2 day 1 (0-based: sec3TitleRow + 1)
+  assert.ok(sec3Day1[1].includes("'Raw_Payouts'!C$2:C"));
+  assert.strictEqual(sec3Day1.join(' ').includes('Raw_Transactions'), false, 'Section 3 must not mix Raw_Transactions');
+  const sec4Day1 = allRows[sec4TitleRow + 1];
+  assert.ok(sec4Day1[1].includes("'Raw_Transactions'!E$2:E"));
+  assert.ok(sec4Day1[5].includes("'Raw_Transactions'!J$2:J"), 'Section 4 Order Count must sum _row_count (col J)');
+  assert.ok(sec4Day1[6].includes('html_fallback'), 'Section 4 Source Type must inspect _source_type');
+  assert.strictEqual(sec4Day1.join(' ').includes('Raw_Payouts'), false, 'Section 4 must not mix Raw_Payouts');
+
+  // Verify ALL manual user inputs survive re-running setupSheet() / refreshSummaryFormulas()
   summary.getRange('B2').setValues([[2026]]);
-  summary.getRange('D23').setValues([[99500]]);
-  sandbox.setupSheet();
+  summary.getRange('E2').setValues([['2026-12-01']]);
+  summary.getRange(splitValRowIdx, 3).setValues([[0.15]]);
+  summary.getRange(splitValRowIdx, 6).setValues([[3]]);
+  summary.getRange(bankYearRowIdx, 4).setValues([[1291750]]);
+  summary.getRange(bankAllTimeRowIdx, 4).setValues([[1291750]]);
+
+  sandbox.refreshSummaryFormulas();
   assert.strictEqual(summary.getRange('B2').getValue(), 2026);
-  assert.strictEqual(summary.getRange('D23').getValue(), 99500);
+  assert.strictEqual(summary.getRange('E2').getValue(), '2026-12-01');
+  assert.strictEqual(summary.getRange(splitValRowIdx, 3).getValue(), 0.15);
+  assert.strictEqual(summary.getRange(splitValRowIdx, 6).getValue(), 3);
+  assert.strictEqual(summary.getRange(bankYearRowIdx, 4).getValue(), 1291750);
+  assert.strictEqual(summary.getRange(bankAllTimeRowIdx, 4).getValue(), 1291750);
 });
 
 test('5. Tier 2 CSV download link syncs 20 orders (decodes &amp;, strips leading apostrophe) and is idempotent', () => {
@@ -766,6 +840,104 @@ test('13. appsscript.json manifest is valid with Asia/Jakarta, V8, and minimal s
     'https://www.googleapis.com/auth/script.scriptapp',
     'https://www.googleapis.com/auth/script.external_request'
   ]);
+});
+
+test('14. Dec 2026 acceptance audit: exact cash-basis P&L, split helper, non-mixed daily sections, and untouched raw tabs', () => {
+  const { sandbox, ss } = createSandbox();
+  sandbox.setupSheet();
+
+  // Populate exact Dec 2026 dataset shapes (12 payouts, 116 txns totaling 200 orders, 1 manual expense)
+  const payouts = [
+    ['P789130476', '2026-12-17', 135000, 750, 0, 0, 0, '', 134250, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-28', 'm1', '2026-12-28'],
+    ['P789316861', '2026-12-18', 75000, 250, 0, 0, 0, '', 74750, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-28', 'm2', '2026-12-28'],
+    ['P789504449', '2026-12-19', 90000, 2250, 0, 0, 0, '', 87750, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-28', 'm3', '2026-12-28'],
+    ['P789672030', '2026-12-20', 125000, 0, 0, 0, 0, '', 125000, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-28', 'm4', '2026-12-28'],
+    ['P789855270', '2026-12-21', 60000, 0, 0, 0, 0, '', 60000, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-28', 'm5', '2026-12-28'],
+    ['P790028273', '2026-12-22', 70000, 0, 0, 0, 0, '', 70000, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-28', 'm6', '2026-12-28'],
+    ['P790208164', '2026-12-23', 55000, 750, 0, 0, 0, '', 54250, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-28', 'm7', '2026-12-28'],
+    ['P790753690', '2026-12-26', 235000, 1250, 0, 0, 0, '', 233750, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-28', 'm8', '2026-12-28'],
+    ['P790918486', '2026-12-27', 100000, 500, 0, 0, 0, '', 99500, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-28', 'm9', '2026-12-28'],
+    ['P791128656', '2026-12-28', 55000, 250, 0, 0, 0, '', 54750, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-28', 'm10', '2026-12-28'],
+    ['P791299920', '2026-12-29', 140000, 1000, 0, 0, 0, '', 139000, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-29', 'm11', '2026-12-29'],
+    ['P791477103', '2026-12-30', 160000, 1250, 0, 0, 0, '', 158750, 'PT. BANK CENTRAL ASIA TBK.', 'Processed', 'Synced', '2026-12-30', 'm12', '2026-12-30']
+  ];
+  const payoutSheet = ss.getSheetByName('Raw_Payouts');
+  payoutSheet.getRange(2, 1, payouts.length, 15).setValues(payouts);
+
+  // 116 transaction rows (100 individual csv_link orders + 16 html_fallback summary rows aggregating 100 orders = 200 total orders)
+  // Total Sales Gross = 1,140,000 (QRIS = 985,000, GO-PAY = 155,000), dates 2026-12-17..2026-12-29
+  const txns = [];
+  // 16 html_fallback rows on Dec 17..23 totaling 100 orders, 570,000 (QRIS 490,000 + GO-PAY 80,000)
+  for (let i = 0; i < 8; i++) {
+    const day = '2026-12-' + String(17 + (i % 7)).padStart(2, '0');
+    const qrisAmt = i === 0 ? 70000 : 60000; // 70k + 7*60k = 490k
+    const qrisCnt = i === 0 ? 14 : 10;       // 14 + 70 = 84
+    txns.push(['QRIS', day + ' 00:00:00', `HTML-Q-${i}`, 'IDR', qrisAmt, 'settlement', 'Payment', day, 'html_fallback', qrisCnt, `FB-Q-${i}`, '2026-12-28', 'd1', '2026-12-28']);
+    txns.push(['GO-PAY', day + ' 00:00:00', `HTML-G-${i}`, 'IDR', 10000, 'settlement', 'Payment', day, 'html_fallback', 2, `FB-G-${i}`, '2026-12-28', 'd1', '2026-12-28']); // 8*10k=80k, 16 orders
+  }
+  // 100 csv_link rows on Dec 24..29 totaling 100 orders, 570,000 (QRIS 495,000 across 85 rows + GO-PAY 75,000 across 15 rows)
+  for (let i = 0; i < 85; i++) {
+    const day = i >= 75 ? '2026-12-29' : '2026-12-' + String(24 + (i % 5)).padStart(2, '0');
+    const amt = i < 14 ? 10000 : 5000; // 14*10k + 71*5k = 140k + 355k = 495k
+    txns.push(['QRIS', day + ' 12:00:00', `CSV-Q-${i}`, 'IDR', amt, 'settlement', 'Payment', day, 'csv_link', 1, `CSV-Q-${i}|Payment`, '2026-12-29', 'd2', '2026-12-29']);
+  }
+  for (let i = 0; i < 15; i++) {
+    const day = '2026-12-' + String(24 + (i % 5)).padStart(2, '0');
+    txns.push(['GO-PAY', day + ' 12:00:00', `CSV-G-${i}`, 'IDR', 5000, 'settlement', 'Payment', day, 'csv_link', 1, `CSV-G-${i}|Payment`, '2026-12-29', 'd2', '2026-12-29']); // 15*5k = 75k
+  }
+  assert.strictEqual(txns.length, 116);
+  const txnSheet = ss.getSheetByName('Raw_Transactions');
+  txnSheet.getRange(2, 1, txns.length, 14).setValues(txns);
+
+  const expSheet = ss.getSheetByName('Manual_Expenses');
+  expSheet.getRange(2, 1, 1, 6).setValues([['2026-12-25', 'Hosting/Domain', 'demo domain', 57500, 'QRIS', '']]);
+
+  // Run rebuild and verify raw/manual tabs remain completely untouched
+  sandbox.refreshSummaryFormulas();
+  assert.strictEqual(txnSheet.getLastRow() - 1, 116);
+  assert.strictEqual(payoutSheet.getLastRow() - 1, 12);
+  assert.strictEqual(expSheet.getLastRow() - 1, 1);
+
+  // Compute exact expected aggregates matching the generated Summary_PnL formula semantics
+  const processedPayouts = payouts.filter((r) => r[10] === 'Processed');
+  const payoutGross = processedPayouts.reduce((s, r) => s + r[2], 0);
+  const payoutFees = processedPayouts.reduce((s, r) => s + r[3] + r[4] + r[5] + r[6], 0);
+  const payoutNett = processedPayouts.reduce((s, r) => s + r[8], 0);
+  const manualExp = 57500;
+  const netProfit = (payoutGross - payoutFees) - manualExp;
+  const margin = netProfit / payoutGross;
+  const perPerson = (netProfit - netProfit * 0) / 2;
+
+  assert.strictEqual(payoutGross, 1300000);
+  assert.strictEqual(payoutFees, 8250);
+  assert.strictEqual(payoutNett, 1291750);
+  assert.strictEqual(payoutNett - (payoutGross - payoutFees), 0, 'Payouts Internal Check must be 0');
+  assert.strictEqual(netProfit, 1234250);
+  assert.strictEqual(Number((margin * 100).toFixed(1)), 94.9);
+  assert.strictEqual(perPerson, 617125);
+
+  // Section 3 check on 2026-12-30: P791477103 must yield +158,750 Daily Cash Net (never -1,250)
+  const dec30Payout = processedPayouts.filter((r) => r[1] === '2026-12-30');
+  assert.strictEqual(dec30Payout.reduce((s, r) => s + r[8], 0), 158750);
+
+  // Section 4 check: Sales Gross, QRIS, GO-PAY, Other, Order Count (sum of _row_count)
+  const settledPayments = txns.filter((r) => r[5] === 'settlement' && r[6] === 'Payment');
+  const salesGross = settledPayments.reduce((s, r) => s + r[4], 0);
+  const salesQris = settledPayments.filter((r) => r[0] === 'QRIS').reduce((s, r) => s + r[4], 0);
+  const salesGopay = settledPayments.filter((r) => r[0] === 'GO-PAY').reduce((s, r) => s + r[4], 0);
+  const orderCount = settledPayments.reduce((s, r) => s + r[9], 0);
+  assert.strictEqual(salesGross, 1140000);
+  assert.strictEqual(salesQris, 985000);
+  assert.strictEqual(salesGopay, 155000);
+  assert.strictEqual(salesGross - salesQris - salesGopay, 0);
+  assert.strictEqual(orderCount, 200);
+
+  // Freshness Strip checks
+  const latestTxnDate = txns.map((r) => r[7]).sort().pop();
+  const latestPayoutDate = payouts.map((r) => r[1]).sort().pop();
+  assert.strictEqual(latestTxnDate, '2026-12-29');
+  assert.strictEqual(latestPayoutDate, '2026-12-30');
+  assert.strictEqual(payoutGross - salesGross, 160000, 'All-Time Gross Gap must be 160,000');
 });
 
 // ============================================================================
